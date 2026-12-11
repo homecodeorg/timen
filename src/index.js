@@ -1,52 +1,83 @@
-const state = {};
-let isWorking = false;
+// Timers scheduled with setTimeout.
+//
+// Each timer is its own setTimeout, so an idle page does no work between
+// timers. (Before 0.2.0 one requestAnimationFrame loop polled every frame while
+// any timer was pending, which kept the main thread busy at 60 fps.) Only
+// `tick` runs every frame, as asked.
 
-function add(time, data) {
-  if (!state[time]) {
-    state[time] = [data];
-  } else {
-    state[time].push(data);
+function safeCall(cb) {
+  try {
+    cb();
+  } catch (e) {
+    // One failing callback never breaks the others.
+    console.error(e); // eslint-disable-line no-console
   }
+}
 
-  if (!isWorking) runWorker();
+const after = (ms, cb) => {
+  let id = setTimeout(() => {
+    id = null;
+    safeCall(cb);
+  }, Math.max(0, ms));
 
   // unsubscribe
   return () => {
-    if (!state[time]) return;
-    const index = state[time].indexOf(data);
-
-    state[time].splice(index, 1);
-    if (state[time].length === 0) delete state[time];
+    if (id !== null) clearTimeout(id);
+    id = null;
   };
-}
+};
 
-// API:
-const at = (time, cb) => add(time, { cb });
-const after = (ms, cb) => add(Date.now() + ms, { cb });
+const at = (time, cb) => after(time - Date.now(), cb);
+
 const every = (ms, cb) => {
-  let stopped;
+  let stopped = false;
+  let clear = () => {};
 
   const register = () => {
-    add(Date.now() + ms, {
-      cb: () => {
-        if (stopped) return;
-        cb();
-        register();
-      },
+    clear = after(ms, () => {
+      if (stopped) return;
+      safeCall(cb);
+      if (!stopped) register();
     });
   };
 
   register();
-  return () => (stopped = true);
+
+  return () => {
+    stopped = true;
+    clear();
+  };
 };
-const tick = cb =>
-  add(Date.now(), {
-    cb: () => {
-      cb();
-      every(1, cb);
-    },
-  });
-const nextTick = cb => at(Date.now() + 1, cb);
+
+const raf =
+  typeof requestAnimationFrame === 'function'
+    ? cb => requestAnimationFrame(cb)
+    : cb => setTimeout(cb, 16);
+const caf =
+  typeof cancelAnimationFrame === 'function'
+    ? id => cancelAnimationFrame(id)
+    : id => clearTimeout(id);
+
+const tick = cb => {
+  let id = null;
+  let stopped = false;
+
+  const loop = () => {
+    if (stopped) return;
+    safeCall(cb);
+    if (!stopped) id = raf(loop);
+  };
+
+  id = raf(loop);
+
+  return () => {
+    stopped = true;
+    if (id !== null) caf(id);
+    id = null;
+  };
+};
+
+const nextTick = cb => after(1, cb);
 
 // Create timers store
 function create() {
@@ -54,46 +85,33 @@ function create() {
 
   return {
     after(ms, cb) {
-      const clear = store.get(cb);
-      if (clear) clear();
-      store.set(cb, after(ms, cb));
+      const prev = store.get(cb);
+      if (prev) prev();
+
+      const clear = after(ms, () => {
+        store.delete(cb);
+        cb();
+      });
+
+      store.set(cb, clear);
+
+      return () => {
+        clear();
+        if (store.get(cb) === clear) store.delete(cb);
+      };
     },
     clear(cb) {
       if (cb) {
         const clear = store.get(cb);
         if (clear) clear();
+        store.delete(cb);
         return;
       }
 
       store.forEach(clear => clear());
+      store.clear();
     },
   };
-}
-
-function worker() {
-  const now = Date.now();
-
-  Object.keys(state).some(time => {
-    if (parseInt(time, 10) > now) return;
-
-    // flush all callbacks, registered at current time
-    state[time] &&
-      state[time].forEach(({ cb }) => {
-        try {
-          cb();
-        } catch (e) {} // eslint-disable-line
-      });
-
-    delete state[time];
-  });
-
-  isWorking = Object.keys(state).length > 0;
-  if (isWorking) runWorker();
-}
-
-function runWorker() {
-  if (typeof window === 'undefined') return
-  window.requestAnimationFrame(worker);
 }
 
 export { create, at, after, every, tick, nextTick };
