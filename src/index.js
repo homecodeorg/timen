@@ -1,5 +1,5 @@
 const state = {};
-let isWorking = false;
+let timer;
 
 function add(time, data) {
   if (!state[time]) {
@@ -8,7 +8,7 @@ function add(time, data) {
     state[time].push(data);
   }
 
-  if (!isWorking) runWorker();
+  runWorker();
 
   // unsubscribe
   return () => {
@@ -87,13 +87,15 @@ function worker() {
     delete state[time];
   });
 
-  isWorking = Object.keys(state).length > 0;
-  if (isWorking) runWorker();
+  if (Object.keys(state).length > 0) runWorker();
 }
 
+// Sleep until the earliest timer is due, then flush it in a frame
 function runWorker() {
-  if (typeof window === 'undefined') return
-  window.requestAnimationFrame(worker);
+  if (typeof window === 'undefined') return;
+  clearTimeout(timer);
+  const delay = Math.min(...Object.keys(state)) - Date.now();
+  timer = setTimeout(() => window.requestAnimationFrame(worker), delay);
 }
 
 export { create, at, after, every, tick, nextTick };
