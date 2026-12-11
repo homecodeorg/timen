@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [0.2.0](https://github.com/foreverido/timen/compare/v0.1.0...v0.2.0) (2026-12-11)
+
+
+### Bug Fixes
+
+* keep original worker, only sleep on setTimeout between frames ([2f5ec1a](https://github.com/foreverido/timen/commit/2f5ec1a9c4915994e1c4191bffb9e3ea8fa2eeaf))
+* keep rAF firing, sleep on setTimeout between timers ([ae2fda1](https://github.com/foreverido/timen/commit/ae2fda15dd0960f694a97fde248d1a03e2dfa096))
+* schedule timers with setTimeout instead of a rAF polling loop ([ea035b5](https://github.com/foreverido/timen/commit/ea035b529af823c765cdfb719352c65988d6b8a3))
+
 ## [0.1.0](https://github.com/foreverido/timen/compare/v0.0.9...v0.1.0) (2022-07-24)
 
 ### 0.0.9 (2022-07-24)
