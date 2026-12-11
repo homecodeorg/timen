@@ -2,7 +2,7 @@
 
 Time Manager
 ====
-Simple time manager. Timers run on `setTimeout`; only `tick` uses `requestAnimationFrame`.
+Simple time manager based on `requestAnimationFrame`: callbacks run in a frame, so they wait while the UI thread is busy. Between timers it sleeps on one `setTimeout` instead of polling every frame.
 
 ## Installation
 

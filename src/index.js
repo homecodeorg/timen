@@ -1,9 +1,18 @@
-// Timers scheduled with setTimeout.
+// Timers that fire inside requestAnimationFrame.
 //
-// Each timer is its own setTimeout, so an idle page does no work between
-// timers. (Before 0.2.0 one requestAnimationFrame loop polled every frame while
-// any timer was pending, which kept the main thread busy at 60 fps.) Only
-// `tick` runs every frame, as asked.
+// Callbacks run in a rAF frame, so they wait while the UI thread is busy and
+// pause in hidden tabs, like before. What changed in 0.2.0: the loop no longer
+// polls every frame while a timer is pending. One setTimeout sleeps until the
+// earliest timer is due, then asks for a single frame and flushes everything
+// due by then. `tick` still runs every frame.
+
+const hasRaf = typeof requestAnimationFrame === 'function';
+const raf = hasRaf ? cb => requestAnimationFrame(cb) : cb => setTimeout(cb, 0);
+
+const state = {}; // time -> [entry]
+let wakeAt = Infinity; // time the pending setTimeout wakes for
+let wakeTimer = null;
+let frameRequested = false;
 
 function safeCall(cb) {
   try {
@@ -14,20 +23,79 @@ function safeCall(cb) {
   }
 }
 
-const after = (ms, cb) => {
-  let id = setTimeout(() => {
-    id = null;
-    safeCall(cb);
-  }, Math.max(0, ms));
+function earliest() {
+  let min = Infinity;
+  for (const time in state) {
+    const t = +time;
+    if (t < min) min = t;
+  }
+  return min;
+}
+
+function schedule() {
+  if (frameRequested) return; // flush reschedules when it runs
+
+  const next = earliest();
+
+  if (next === Infinity) {
+    if (wakeTimer !== null) clearTimeout(wakeTimer);
+    wakeTimer = null;
+    wakeAt = Infinity;
+    return;
+  }
+
+  if (wakeTimer !== null && wakeAt <= next) return;
+  if (wakeTimer !== null) clearTimeout(wakeTimer);
+
+  wakeAt = next;
+  wakeTimer = setTimeout(() => {
+    wakeTimer = null;
+    wakeAt = Infinity;
+    frameRequested = true;
+    raf(flush);
+  }, Math.max(0, next - Date.now()));
+}
+
+function flush() {
+  frameRequested = false;
+  const now = Date.now();
+
+  Object.keys(state).forEach(time => {
+    if (+time > now) return;
+    const entries = state[time];
+    delete state[time];
+    entries.forEach(entry => safeCall(entry.cb));
+  });
+
+  schedule();
+}
+
+function add(time, cb) {
+  const entry = { cb };
+
+  if (!state[time]) state[time] = [entry];
+  else state[time].push(entry);
+
+  schedule();
 
   // unsubscribe
   return () => {
-    if (id !== null) clearTimeout(id);
-    id = null;
+    const list = state[time];
+    if (!list) return;
+    const index = list.indexOf(entry);
+    if (index === -1) return;
+    list.splice(index, 1);
+    if (list.length === 0) {
+      delete state[time];
+      schedule();
+    }
   };
-};
+}
 
-const at = (time, cb) => after(time - Date.now(), cb);
+// API:
+const at = (time, cb) => add(time, cb);
+const after = (ms, cb) => add(Date.now() + ms, cb);
+const nextTick = cb => after(1, cb);
 
 const every = (ms, cb) => {
   let stopped = false;
@@ -36,7 +104,7 @@ const every = (ms, cb) => {
   const register = () => {
     clear = after(ms, () => {
       if (stopped) return;
-      safeCall(cb);
+      cb();
       if (!stopped) register();
     });
   };
@@ -49,35 +117,22 @@ const every = (ms, cb) => {
   };
 };
 
-const raf =
-  typeof requestAnimationFrame === 'function'
-    ? cb => requestAnimationFrame(cb)
-    : cb => setTimeout(cb, 16);
-const caf =
-  typeof cancelAnimationFrame === 'function'
-    ? id => cancelAnimationFrame(id)
-    : id => clearTimeout(id);
-
+// Every frame, for animations.
 const tick = cb => {
-  let id = null;
   let stopped = false;
 
   const loop = () => {
     if (stopped) return;
     safeCall(cb);
-    if (!stopped) id = raf(loop);
+    if (!stopped) raf(loop);
   };
 
-  id = raf(loop);
+  raf(loop);
 
   return () => {
     stopped = true;
-    if (id !== null) caf(id);
-    id = null;
   };
 };
-
-const nextTick = cb => after(1, cb);
 
 // Create timers store
 function create() {
