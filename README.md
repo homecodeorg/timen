@@ -2,7 +2,7 @@
 
 Time Manager
 ====
-Simple time manager based on `requestAnimationFrame`.
+Simple time manager. Timers run on `setTimeout`; only `tick` uses `requestAnimationFrame`.
 
 ## Installation
 
