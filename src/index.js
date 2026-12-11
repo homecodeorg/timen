@@ -1,138 +1,52 @@
-// Timers that fire inside requestAnimationFrame.
-//
-// Callbacks run in a rAF frame, so they wait while the UI thread is busy and
-// pause in hidden tabs, like before. What changed in 0.2.0: the loop no longer
-// polls every frame while a timer is pending. One setTimeout sleeps until the
-// earliest timer is due, then asks for a single frame and flushes everything
-// due by then. `tick` still runs every frame.
+const state = {};
+let timer;
 
-const hasRaf = typeof requestAnimationFrame === 'function';
-const raf = hasRaf ? cb => requestAnimationFrame(cb) : cb => setTimeout(cb, 0);
-
-const state = {}; // time -> [entry]
-let wakeAt = Infinity; // time the pending setTimeout wakes for
-let wakeTimer = null;
-let frameRequested = false;
-
-function safeCall(cb) {
-  try {
-    cb();
-  } catch (e) {
-    // One failing callback never breaks the others.
-    console.error(e); // eslint-disable-line no-console
-  }
-}
-
-function earliest() {
-  let min = Infinity;
-  for (const time in state) {
-    const t = +time;
-    if (t < min) min = t;
-  }
-  return min;
-}
-
-function schedule() {
-  if (frameRequested) return; // flush reschedules when it runs
-
-  const next = earliest();
-
-  if (next === Infinity) {
-    if (wakeTimer !== null) clearTimeout(wakeTimer);
-    wakeTimer = null;
-    wakeAt = Infinity;
-    return;
+function add(time, data) {
+  if (!state[time]) {
+    state[time] = [data];
+  } else {
+    state[time].push(data);
   }
 
-  if (wakeTimer !== null && wakeAt <= next) return;
-  if (wakeTimer !== null) clearTimeout(wakeTimer);
-
-  wakeAt = next;
-  wakeTimer = setTimeout(() => {
-    wakeTimer = null;
-    wakeAt = Infinity;
-    frameRequested = true;
-    raf(flush);
-  }, Math.max(0, next - Date.now()));
-}
-
-function flush() {
-  frameRequested = false;
-  const now = Date.now();
-
-  Object.keys(state).forEach(time => {
-    if (+time > now) return;
-    const entries = state[time];
-    delete state[time];
-    entries.forEach(entry => safeCall(entry.cb));
-  });
-
-  schedule();
-}
-
-function add(time, cb) {
-  const entry = { cb };
-
-  if (!state[time]) state[time] = [entry];
-  else state[time].push(entry);
-
-  schedule();
+  runWorker();
 
   // unsubscribe
   return () => {
-    const list = state[time];
-    if (!list) return;
-    const index = list.indexOf(entry);
-    if (index === -1) return;
-    list.splice(index, 1);
-    if (list.length === 0) {
-      delete state[time];
-      schedule();
-    }
+    if (!state[time]) return;
+    const index = state[time].indexOf(data);
+
+    state[time].splice(index, 1);
+    if (state[time].length === 0) delete state[time];
   };
 }
 
 // API:
-const at = (time, cb) => add(time, cb);
-const after = (ms, cb) => add(Date.now() + ms, cb);
-const nextTick = cb => after(1, cb);
-
+const at = (time, cb) => add(time, { cb });
+const after = (ms, cb) => add(Date.now() + ms, { cb });
 const every = (ms, cb) => {
-  let stopped = false;
-  let clear = () => {};
+  let stopped;
 
   const register = () => {
-    clear = after(ms, () => {
-      if (stopped) return;
-      cb();
-      if (!stopped) register();
+    add(Date.now() + ms, {
+      cb: () => {
+        if (stopped) return;
+        cb();
+        register();
+      },
     });
   };
 
   register();
-
-  return () => {
-    stopped = true;
-    clear();
-  };
+  return () => (stopped = true);
 };
-
-// Every frame, for animations.
-const tick = cb => {
-  let stopped = false;
-
-  const loop = () => {
-    if (stopped) return;
-    safeCall(cb);
-    if (!stopped) raf(loop);
-  };
-
-  raf(loop);
-
-  return () => {
-    stopped = true;
-  };
-};
+const tick = cb =>
+  add(Date.now(), {
+    cb: () => {
+      cb();
+      every(1, cb);
+    },
+  });
+const nextTick = cb => at(Date.now() + 1, cb);
 
 // Create timers store
 function create() {
@@ -140,33 +54,48 @@ function create() {
 
   return {
     after(ms, cb) {
-      const prev = store.get(cb);
-      if (prev) prev();
-
-      const clear = after(ms, () => {
-        store.delete(cb);
-        cb();
-      });
-
-      store.set(cb, clear);
-
-      return () => {
-        clear();
-        if (store.get(cb) === clear) store.delete(cb);
-      };
+      const clear = store.get(cb);
+      if (clear) clear();
+      store.set(cb, after(ms, cb));
     },
     clear(cb) {
       if (cb) {
         const clear = store.get(cb);
         if (clear) clear();
-        store.delete(cb);
         return;
       }
 
       store.forEach(clear => clear());
-      store.clear();
     },
   };
+}
+
+function worker() {
+  const now = Date.now();
+
+  Object.keys(state).some(time => {
+    if (parseInt(time, 10) > now) return;
+
+    // flush all callbacks, registered at current time
+    state[time] &&
+      state[time].forEach(({ cb }) => {
+        try {
+          cb();
+        } catch (e) {} // eslint-disable-line
+      });
+
+    delete state[time];
+  });
+
+  if (Object.keys(state).length > 0) runWorker();
+}
+
+// Sleep until the earliest timer is due, then flush it in a frame
+function runWorker() {
+  if (typeof window === 'undefined') return;
+  clearTimeout(timer);
+  const delay = Math.min(...Object.keys(state)) - Date.now();
+  timer = setTimeout(() => window.requestAnimationFrame(worker), delay);
 }
 
 export { create, at, after, every, tick, nextTick };
